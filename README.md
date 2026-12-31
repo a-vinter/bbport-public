@@ -2,6 +2,10 @@
 
 Historical fork based on bbport 0.7, with my own cherry-picks and a focus on NVIDIA GPUs. The upstream project has since evolved; this repository is a snapshot of that period, not the current upstream version.
 
+In my testing, the fork was very playable on an RTX 3060 and Ryzen 7 5700X, reaching **120+ FPS in the Hunter's Dream**. I also ported an early co-op implementation during development; that experiment is not included in this public source snapshot.
+
+This repository is archived.
+
 Upstream: [deadinside28/bloodborne_pc](https://github.com/deadinside28/bloodborne_pc). No game files are included.
 
 ## Credits and licenses
