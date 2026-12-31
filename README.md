@@ -22,3 +22,7 @@ FSR 4 v07 provider), AMD FidelityFX SDK (MIT), [LibAtrac9](https://github.com/Th
 FSR 4.1.1 assets). Game patches by Kyo, Lance McDonald, auser1337, illusion, emoose and other
 community members (`patches/Bloodborne.xml`). AMD's FSR 4 DLLs and model data are not
 distributed here.
+
+## Contributing
+
+This repository is archived. Feel free to fork it, make improvements and continue maintenance independently.
