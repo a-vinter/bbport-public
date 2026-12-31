@@ -1,0 +1,156 @@
+#define _GNU_SOURCE
+#include <assert.h>
+#include <unistd.h>
+#include "../src/runtime_pad.c"
+
+static int capture;
+int bbgpu_overlay_captures_input(void) { return capture; }
+int bbgpu_mouse_input(BbMouseInput *state) { memset(state,0,sizeof(*state)); return 0; }
+int bbgpu_mouse_wheel(void) { return 0; }
+uintptr_t runtime_lookup(const RuntimeExport *table, size_t count, const char *name) {
+    (void)table; (void)count; (void)name;
+    return 0;
+}
+
+static void inject(const char *path, const char *tokens) {
+    FILE *f=fopen(path,"w");
+    assert(f);
+    fputs(tokens,f);
+    fclose(f);
+    usleep(25000);
+}
+
+int main(void) {
+    setenv("BB_INPUT_PROFILE","legacy",1);
+    char path[]="/tmp/bbport-pad-test-XXXXXX";
+    int fd=mkstemp(path);
+    assert(fd>=0);
+    close(fd);
+    setenv("BB_PAD_FILE",path,1);
+    /* bbport.ini controls: buttons moved, a trigger as a button and a button as a trigger. */
+    char config[]="/tmp/bbport-pad-config-XXXXXX";
+    int config_fd=mkstemp(config);
+    assert(config_fd>=0);
+    const char controls[]="upscaler=fsr3\npad.cross=b\npad.circle=a\npad.r2=rightshoulder\n"
+                          "pad.r1=righttrigger\nkey.cross=X, Space\npad.bogus=a\n";
+    assert(write(config_fd,controls,sizeof(controls)-1)==(ssize_t)(sizeof(controls)-1));
+    close(config_fd);
+    setenv("BB_CONFIG",config,1);
+    setenv("SDL_VIDEODRIVER","dummy",1);
+    /* Only the virtual test controller is a gamepad, whatever is plugged in. */
+    SDL_SetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT,"0x1d50/0x6189");
+    assert(SDL_Init(SDL_INIT_VIDEO|SDL_INIT_GAMEPAD));
+    assert(pad_init()==0 && pad_open(1,0,0,NULL)==1);
+    PadData data;
+    inject(path,"cross l3 touchpad_left");
+    assert(pad_read_state(1,&data)==0);
+    assert((data.buttons & (BTN_CROSS|BTN_L3|BTN_TOUCHPAD))==(BTN_CROSS|BTN_L3|BTN_TOUCHPAD));
+    /* A new touch gets a new id (1..127), as from a DualShock 4: the game ignores id 0. */
+    assert(data.touch_count==1 && data.touches[0].x==480 && data.touches[0].y==471 && data.touches[0].id==1);
+    inject(path,"touchpad_right");
+    assert(pad_read_state(1,&data)==0 && data.touch_count==1 && data.touches[0].x==1440);
+    inject(path,"");
+    assert(pad_read_state(1,&data)==0 && data.buttons==0 && data.touch_count==0);
+
+    SDL_VirtualJoystickTouchpadDesc touch={.nfingers=2};
+    SDL_VirtualJoystickDesc desc;
+    SDL_INIT_INTERFACE(&desc);
+    desc.type=SDL_JOYSTICK_TYPE_GAMEPAD;
+    desc.naxes=SDL_GAMEPAD_AXIS_COUNT;
+    desc.nbuttons=SDL_GAMEPAD_BUTTON_COUNT;
+    desc.button_mask=(1u<<SDL_GAMEPAD_BUTTON_COUNT)-1;
+    desc.axis_mask=(1u<<SDL_GAMEPAD_AXIS_COUNT)-1;
+    desc.name="bbport test controller";
+    desc.vendor_id=0x1d50;
+    desc.product_id=0x6189;
+    desc.ntouchpads=1;
+    desc.touchpads=&touch;
+    SDL_JoystickID id=SDL_AttachVirtualJoystick(&desc);
+    assert(id!=0);
+    SDL_Joystick *joystick=SDL_OpenJoystick(id);
+    assert(joystick);
+    assert(SDL_SetJoystickVirtualTouchpad(joystick,0,0,true,0.75f,0.5f,1.0f));
+    assert(SDL_SetJoystickVirtualTouchpad(joystick,0,1,true,0.25f,1.0f,1.0f));
+    assert(SDL_SetJoystickVirtualButton(joystick,SDL_GAMEPAD_BUTTON_TOUCHPAD,true));
+    SDL_UpdateJoysticks();
+    SDL_UpdateGamepads();
+    assert(pad_read_state(1,&data)==0);
+    assert(gamepad && data.touch_count==2 && (data.buttons & BTN_TOUCHPAD));
+    assert(data.touches[0].x==1439 && data.touches[0].y==471 && data.touches[0].id==2);
+    assert(data.touches[1].x==480 && data.touches[1].y==942 && data.touches[1].id==3);
+    capture=1;
+    assert(pad_read_state(1,&data)==0 && data.touch_count==0 && data.buttons==0);
+    capture=0;
+    assert(SDL_SetJoystickVirtualTouchpad(joystick,0,0,false,0,0,0));
+    assert(SDL_SetJoystickVirtualTouchpad(joystick,0,1,false,0,0,0));
+    SDL_UpdateJoysticks();
+    SDL_UpdateGamepads();
+    assert(pad_read_state(1,&data)==0 && data.touch_count==1 && data.touches[0].x==480);
+    assert(SDL_SetJoystickVirtualButton(joystick,SDL_GAMEPAD_BUTTON_TOUCHPAD,false));
+    assert(SDL_SetJoystickVirtualButton(joystick,SDL_GAMEPAD_BUTTON_EAST,true));
+    assert(SDL_SetJoystickVirtualButton(joystick,SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER,true));
+    assert(SDL_SetJoystickVirtualAxis(joystick,SDL_GAMEPAD_AXIS_RIGHT_TRIGGER,32767));
+    SDL_UpdateJoysticks();
+    SDL_UpdateGamepads();
+    assert(pad_read_state(1,&data)==0);
+    assert(data.buttons==(BTN_CROSS|BTN_R2|BTN_R1) && data.r2==255);
+    assert(bindings[IN_CROSS].key_count==2 && bindings[IN_CROSS].keys[0]==SDL_SCANCODE_X &&
+           bindings[IN_CROSS].keys[1]==SDL_SCANCODE_SPACE);
+    SDL_CloseJoystick(joystick);
+    if (gamepad) SDL_CloseGamepad(gamepad);
+    gamepad=NULL;
+    assert(SDL_DetachVirtualJoystick(id));
+    SDL_Quit();
+    /* Select the actual KBM defaults; overrides still go through load_bindings. */
+    setenv("BB_INPUT_PROFILE","kbm",1);
+    unsetenv("BB_CONFIG");
+    kbm_mode=-1;
+    load_bindings();
+    bool keys[SDL_SCANCODE_COUNT]={0};
+    BbMouseInput mouse={.x=400,.y=-400,.buttons=SDL_BUTTON_LMASK|SDL_BUTTON_RMASK,.active=1};
+    memset(&data,0,sizeof(data)); data.left_x=data.left_y=data.right_x=data.right_y=128;
+    keys[SDL_SCANCODE_Q]=keys[SDL_SCANCODE_LSHIFT]=keys[SDL_SCANCODE_F]=true;
+    keys[SDL_SCANCODE_W]=keys[SDL_SCANCODE_D]=true;
+    sample_keyboard_mouse(&data,keys,&mouse,0);
+    assert(data.left_x==255 && data.left_y==0 && data.right_x==255 && data.right_y==0);
+    assert(data.buttons==(BTN_R3|BTN_CIRCLE|BTN_TRIANGLE|BTN_R1|BTN_L2));
+    assert(data.l2==255 && data.r2==0);
+    memset(keys,0,sizeof(keys)); keys[SDL_SCANCODE_LCTRL]=true;
+    mouse.buttons=SDL_BUTTON_LMASK;
+    memset(&data,0,sizeof(data)); sample_keyboard_mouse(&data,keys,&mouse,0);
+    assert(data.buttons==BTN_R2 && data.r2==255); /* Ctrl+LMB is heavy, without a light attack */
+    memset(keys,0,sizeof(keys)); keys[SDL_SCANCODE_LEFT]=keys[SDL_SCANCODE_RETURN]=true;
+    mouse.active=0;
+    memset(&data,0,sizeof(data)); data.right_x=data.right_y=128;
+    sample_keyboard_mouse(&data,keys,&mouse,1);
+    assert(data.buttons==(BTN_LEFT|BTN_CROSS) && data.right_x==128 && data.right_y==128);
+    memset(keys,0,sizeof(keys));
+    memset(&data,0,sizeof(data)); data.left_x=data.left_y=data.right_x=data.right_y=128;
+    sample_keyboard_mouse(&data,keys,&mouse,0);
+    assert(data.buttons==0 && data.left_x==128 && data.left_y==128 && data.right_x==128 && data.right_y==128);
+    keys[SDL_SCANCODE_UP]=keys[SDL_SCANCODE_DOWN]=true;
+    sample_keyboard_mouse(&data,keys,&mouse,0);
+    assert(data.buttons==0); /* The wheel replaces physical Up/Down in the KBM profile. */
+    mouse.active=1; mouse.buttons=0;
+    memset(&data,0,sizeof(data)); sample_keyboard_mouse(&data,keys,&mouse,1);
+    assert(data.buttons==BTN_UP);
+    memset(&data,0,sizeof(data)); sample_keyboard_mouse(&data,keys,&mouse,-1);
+    assert(data.buttons==BTN_DOWN);
+    keys[SDL_SCANCODE_LEFT]=keys[SDL_SCANCODE_RIGHT]=true;
+    memset(&data,0,sizeof(data)); sample_keyboard_mouse(&data,keys,&mouse,0);
+    assert(data.buttons==(BTN_LEFT|BTN_RIGHT));
+    /* A launcher remap replaces Q in KBM mode rather than adding a second hardcoded key. */
+    FILE *remap=fopen(config,"w"); assert(remap);
+    fputs("key.r3=H\n",remap); fclose(remap);
+    setenv("BB_CONFIG",config,1); load_bindings();
+    memset(keys,0,sizeof(keys)); keys[SDL_SCANCODE_Q]=true;
+    memset(&data,0,sizeof(data)); sample_keyboard_mouse(&data,keys,&mouse,0);
+    assert(!(data.buttons & BTN_R3));
+    keys[SDL_SCANCODE_H]=true;
+    sample_keyboard_mouse(&data,keys,&mouse,0);
+    assert(data.buttons & BTN_R3);
+    unlink(path);
+    unlink(config);
+    puts("PASS: pad ABI, debug camera chord, left/right clicks, SDL touch coordinates, overlay capture, controls");
+    puts("PASS: keyboard/mouse movement, Q/Shift/F, wheel Up/Down, keyboard Left/Right, heavy modifier, capture release");
+}
